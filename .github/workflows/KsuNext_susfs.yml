@@ -54,50 +54,20 @@ jobs:
       - name: Télécharger et appliquer les patchs KernelSU et SuSFS
         run: |
           git clone --depth=1 -b main https://github.com/nanix06/Patch_Ksu_SuSFS.git patches
-          patch -p1 --fuzz=3 < patches/Patches/SU_kernel/patch_ksunext.patch || true
-          patch -p1 --fuzz=3 < patches/Patches/SuSFS_Kernel/50_add_susfs_in_kernel-4.14.patch || true
-          patch -p1 --fuzz=3 < patches/Patches/Fix/susfs_fix_statc.patch || true
-          patch -p1 --fuzz=3 < patches/Patches/SuSFS_Kernel/55_try_umount_for_susfs.patch || true
-          sed -i 's/inotify_mark_user_mask(mark)/(mark->mask \& IN_ALL_EVENTS)/g' fs/notify/fdinfo.c
-          sed -i '/^orig_flow:$/a\\t\t;' fs/notify/fdinfo.c
-          sed -i '0,/^static void susfs_run_sus_path_loop(void) {/s//void susfs_run_sus_path_loop(void) {/' fs/susfs.c
-
-      - name: Corriger l'injection initrc (hooks newfstat/fstat64 manquants)
-        run: |
-          # kernelsu-only.patch ne hooke que newfstatat et fstatat64
-          # (-> ksu_handle_stat). Il manque deux appels :
-          #   newfstat -> ksu_handle_newfstat_ret   (fstat() sur un fd)
-          #   fstat64  -> ksu_handle_fstat64_ret    (compat 32 bits)
-          # Or init ouvre init.rc puis fait un fstat() dessus. Sans ces hooks il
-          # ne voit pas la taille « reelle + ajoutee », donc il ne lit jamais le
-          # bloc KERNEL_SU_RC / modules.rc, ksud post-fs-data n'est jamais lance
-          # et les modules KernelSU ne montent pas au boot.
-          git clone --depth=1 -b main https://github.com/nanix06/Patch_Ksu_SuSFS.git patch_ksu
-          FIX=patch_ksu/Patches/Fix/patch_ksu_initrc_newfstat.patch
-          test -f "$FIX" || { echo "ERREUR: $FIX absent"; exit 1; }
-
-          # git apply (et pas GNU patch) : le hunk fstat64 a 7 lignes de contexte
-          # avant et 2 apres, que GNU patch prend pour une ancre de fin de fichier
-          # et rejette ("Hunk #2 FAILED at 523").
-          git apply --verbose "$FIX"
-
-          grep -q 'ksu_handle_newfstat_ret' fs/stat.c
-          grep -q 'ksu_handle_fstat64_ret' fs/stat.c
-          echo "OK: hooks newfstat/fstat64 presents dans fs/stat.c"
+          # git apply strict : ni fuzz ni "|| true", un rejet arrete le build
+          for p in 01_ksu 02_susfs 03_umount 04_initrc; do
+            git apply --verbose "patches/Patches/Sunny/$p.patch"
+          done
 
       - name: Ajouter KernelSU-Next
+        env:
+          # Commit sur lequel 05_kernelsu_next_susfs.patch a ete genere
+          KSUN_REF: aff55cb161b41be6668079b32db9b8609c7640fa
         run: |
-          git clone --depth=1 -b legacy https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU
+          git clone -b legacy https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU
+          git -C KernelSU checkout -q "$KSUN_REF"
+          git -C KernelSU apply --verbose ../patches/Patches/Sunny/05_kernelsu_next_susfs.patch
           ln -s ../KernelSU/kernel drivers/kernelsu
-          sed -i 's/get_monotonic_boottime(&ts)/ktime_get_boottime_ts64(\&ts)/' KernelSU/kernel/sulog/event.c
-          sed -i 's/selinux_kernel_status_page()/selinux_kernel_status_page(\&selinux_state)/' KernelSU/kernel/feature/selinux_hide.c
-          grep -n selinux_kernel_status_page KernelSU/kernel/feature/selinux_hide.c
-
-          # Patch spécifique à KernelSU
-          cp patches/Patches/SuSFS_Ksu/susfs_patch_ksunext.patch KernelSU/
-          cd KernelSU
-          patch -p1 < susfs_patch_ksunext.patch || true
-          cd ..
 
       - name: Configurer le noyau
         run: |
